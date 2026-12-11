@@ -44,34 +44,28 @@ The services follow five rules:
 
 ### System and ownership overview
 
-Green boxes mark the services, databases, and tools I built and owned; teal-accented boxes mark shared components where I built specific features or test suites.
+Nodes marked `(Owned)` are the services, databases, and tools I built and owned; `dashboard` and `gateway` note the specific features and test suites I contributed.
 
 ```mermaid
 flowchart TB
-    classDef owned fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:2px
-    classDef shared fill:#ecfeff,stroke:#0891b2,color:#164e63,stroke-width:2px
-    classDef peer fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-width:1.5px
-    classDef kafkaStyle fill:#0f172a,stroke:#334155,color:#f8fafc,stroke-width:2px
-    classDef authStyle fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+    user(["Browser / demo.sh<br/>HTTP + Bearer JWT"])
+    dash["dashboard :8080<br/>Nginx + TS SPA<br/>(Owned: Recent Bookings #37, Live Occupancy fixes)"]
+    gw["gateway :8000 (/api/*)<br/>Spring Cloud Gateway<br/>(Owned: SSE pass-through & 503 tests)"]
+    kc["keycloak :8180<br/>JWT roles: admin / user"]
 
-    user(["Browser / demo.sh<br/>HTTP + Bearer JWT"]):::peer
-    dash["dashboard :8080<br/>Nginx + TS SPA<br/>(Owned: Recent Bookings #37, Live Occupancy fixes)"]:::shared
-    gw["gateway :8000 (/api/*)<br/>Spring Cloud Gateway<br/>(Owned: SSE pass-through & 503 tests)"]:::shared
-    kc["keycloak :8180<br/>JWT roles: admin / user"]:::authStyle
+    cat["catalog-service<br/>Spring Boot 4 + JPA<br/>Buildings & Rooms"]
+    book["booking-service<br/>Spring Boot 4 + JPA<br/>Rules + Outbox"]
+    ana["analytics-service (Owned)<br/>Boot 4 + JdbcClient + SSE<br/>5 GETs + /analytics/stream"]
+    notif["notification-service (Owned)<br/>Boot 4 + JdbcClient + Mail<br/>SMTP -> MailHog :8025"]
+    sim["sensor-simulator<br/>Boot 4 (in-memory)<br/>1 reading / 5 s"]
 
-    cat["catalog-service<br/>Spring Boot 4 + JPA<br/>Buildings & Rooms"]:::peer
-    book["booking-service<br/>Spring Boot 4 + JPA<br/>Rules + Outbox"]:::peer
-    ana["analytics-service (Owned)<br/>Boot 4 + JdbcClient + SSE<br/>5 GETs + /analytics/stream"]:::owned
-    notif["notification-service (Owned)<br/>Boot 4 + JdbcClient + Mail<br/>SMTP -> MailHog :8025"]:::owned
-    sim["sensor-simulator<br/>Boot 4 (in-memory)<br/>1 reading / 5 s"]:::peer
+    kafka[("Apache Kafka 4.4 KRaft<br/>Plain JSON strings · key = roomId · 3 partitions<br/>catalog.rooms · bookings.events · sensors.occupancy · topic.DLT")]
 
-    kafka[("Apache Kafka 4.4 KRaft<br/>Plain JSON strings · key = roomId · 3 partitions<br/>catalog.rooms · bookings.events · sensors.occupancy · topic.DLT")]:::kafkaStyle
-
-    catdb[("catalog-db<br/>PostgreSQL 18")]:::peer
-    bookdb[("booking-db<br/>PostgreSQL 18")]:::peer
-    anadb[("analytics-db (Owned)<br/>PG 18 + Flyway (5 tables)")]:::owned
-    notifdb[("notification-db (Owned)<br/>PG 18 + Flyway (2 tables)")]:::owned
-    mail[("MailHog (Owned)<br/>SMTP :1025 / UI :8025")]:::owned
+    catdb[("catalog-db<br/>PostgreSQL 18")]
+    bookdb[("booking-db<br/>PostgreSQL 18")]
+    anadb[("analytics-db (Owned)<br/>PG 18 + Flyway (5 tables)")]
+    notifdb[("notification-db (Owned)<br/>PG 18 + Flyway (2 tables)")]
+    mail[("MailHog (Owned)<br/>SMTP :1025 / UI :8025")]
 
     user --> dash -->|"/api/*"| gw
     user --> gw
@@ -131,40 +125,33 @@ Kafka listener threads write to PostgreSQL and flag dirty `ChangeKind` values af
 
 ```mermaid
 flowchart LR
-    classDef listener fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px
-    classDef errStyle fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-width:1.5px
-    classDef writeStyle fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
-    classDef dbStyle fill:#064e3b,stroke:#10b981,color:#ecfdf5,stroke-width:2px
-    classDef sseStyle fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
-    classDef readStyle fill:#e0e7ff,stroke:#4f46e5,color:#312e81,stroke-width:1.5px
-
     subgraph S1["1. Kafka listeners"]
         direction TB
-        L1["RoomEventListener<br/>catalog.rooms + Jackson 3"]:::listener
-        L2["BookingEventListener<br/>bookings.events + Jackson 3"]:::listener
-        L3["SensorReadingListener<br/>sensors.occupancy + Jackson 3"]:::listener
-        ERR["KafkaErrorHandlingConfig<br/>JacksonException: 0 retries<br/>Other errors: 3 tries (2 s, 10 s) -> topic.DLT"]:::errStyle
+        L1["RoomEventListener<br/>catalog.rooms + Jackson 3"]
+        L2["BookingEventListener<br/>bookings.events + Jackson 3"]
+        L3["SensorReadingListener<br/>sensors.occupancy + Jackson 3"]
+        ERR["KafkaErrorHandlingConfig<br/>JacksonException: 0 retries<br/>Other errors: 3 tries (2 s, 10 s) -> topic.DLT"]
     end
 
     subgraph S2["2. Transactional write side"]
         direction TB
-        RMS["ReadModelServices (3)<br/>Single @Transactional boundary"]:::writeStyle
-        PED["ProcessedEventRepository<br/>Propagation.MANDATORY<br/>INSERT ... ON CONFLICT DO NOTHING"]:::writeStyle
-        REPO["JdbcClient repositories<br/>Booking: updated_at <= EXCLUDED<br/>Occupancy: current + reading row"]:::writeStyle
-        DB[("analytics-db (PostgreSQL 18)<br/>processed_event · room · booking<br/>room_current_occupancy · occupancy_reading<br/>No cross-topic foreign keys")]:::dbStyle
+        RMS["ReadModelServices (3)<br/>Single @Transactional boundary"]
+        PED["ProcessedEventRepository<br/>Propagation.MANDATORY<br/>INSERT ... ON CONFLICT DO NOTHING"]
+        REPO["JdbcClient repositories<br/>Booking: updated_at <= EXCLUDED<br/>Occupancy: current + reading row"]
+        DB[("analytics-db (PostgreSQL 18)<br/>processed_event · room · booking<br/>room_current_occupancy · occupancy_reading<br/>No cross-topic foreign keys")]
     end
 
     subgraph S3["3. Live updates SSE"]
         direction TB
-        SSE_SVC["ChangeSignalStreamService<br/>@TransactionalEventListener (AFTER_COMMIT)<br/>@Scheduled 1 s coalesce flush<br/>@Scheduled 15 s :heartbeat · shutdown()"]:::sseStyle
-        SSE_CTRL["ChangeSignalController<br/>GET /analytics/stream<br/>SseEmitter(0L) · data-free signals"]:::sseStyle
+        SSE_SVC["ChangeSignalStreamService<br/>@TransactionalEventListener (AFTER_COMMIT)<br/>@Scheduled 1 s coalesce flush<br/>@Scheduled 15 s :heartbeat · shutdown()"]
+        SSE_CTRL["ChangeSignalController<br/>GET /analytics/stream<br/>SseEmitter(0L) · data-free signals"]
     end
 
     subgraph S4["4. REST read side"]
         direction TB
-        QREPO["Query repositories (JdbcClient)<br/>KpiQueryRepository · OccupancyRepository<br/>ChartsQueryRepository (AT TIME ZONE + EXISTS)"]:::readStyle
-        CTRL["5 GET controllers<br/>Kpi · LiveOccupancy · Charts<br/>OpenAPI + ?buildingId="]:::readStyle
-        EXC["ApiExceptionHandler<br/>400 RFC 9457 ProblemDetail"]:::errStyle
+        QREPO["Query repositories (JdbcClient)<br/>KpiQueryRepository · OccupancyRepository<br/>ChartsQueryRepository (AT TIME ZONE + EXISTS)"]
+        CTRL["5 GET controllers<br/>Kpi · LiveOccupancy · Charts<br/>OpenAPI + ?buildingId="]
+        EXC["ApiExceptionHandler<br/>400 RFC 9457 ProblemDetail"]
     end
 
     L1 & L2 & L3 --> RMS
@@ -189,29 +176,23 @@ sequenceDiagram
     participant Analytics as analytics-service
     participant Notif as notification-service / MailHog
 
-    rect rgba(241, 245, 249, 0.7)
-        Client->>Gateway: POST /api/bookings (Bearer JWT)
-        Gateway->>Booking: Verify role (user/admin) and forward
-        Booking->>Booking: Check overlap & capacity, TX commit (booking + outbox)
-        Booking->>Kafka: Publish BOOKING_CREATED (key = roomId)
-    end
+    Client->>Gateway: POST /api/bookings (Bearer JWT)
+    Gateway->>Booking: Verify role (user/admin) and forward
+    Booking->>Booking: Check overlap & capacity, TX commit (booking + outbox)
+    Booking->>Kafka: Publish BOOKING_CREATED (key = roomId)
 
     par Independent consumer groups
-        rect rgba(220, 252, 231, 0.6)
-            Kafka->>Analytics: Deliver BOOKING_CREATED
-            Analytics->>Analytics: TX markProcessed + upsert booking
-            Analytics->>Analytics: AFTER_COMMIT adds BOOKINGS to pendingKinds
-            Note over Analytics: Coalesce up to 1 s
-            Analytics-->>Gateway: SSE event bookings-changed (unbuffered)
-            Gateway-->>Client: SSE event bookings-changed
-            Client->>Gateway: Reload GET /api/analytics/kpis & /api/bookings
-        end
+        Kafka->>Analytics: Deliver BOOKING_CREATED
+        Analytics->>Analytics: TX markProcessed + upsert booking
+        Analytics->>Analytics: AFTER_COMMIT adds BOOKINGS to pendingKinds
+        Note over Analytics: Coalesce up to 1 s
+        Analytics-->>Gateway: SSE event bookings-changed (unbuffered)
+        Gateway-->>Client: SSE event bookings-changed
+        Client->>Gateway: Reload GET /api/analytics/kpis & /api/bookings
     and
-        rect rgba(254, 243, 199, 0.6)
-            Kafka->>Notif: Deliver BOOKING_CREATED
-            Notif->>Notif: TX markProcessed + lookup room name in replica
-            Notif->>Notif: Send SMTP Booking confirmed email to MailHog :1025
-        end
+        Kafka->>Notif: Deliver BOOKING_CREATED
+        Notif->>Notif: TX markProcessed + lookup room name in replica
+        Notif->>Notif: Send SMTP Booking confirmed email to MailHog :1025
     end
 ```
 
@@ -221,22 +202,14 @@ Every Kafka record follows the same path in both `analytics-service` and `notifi
 
 ```mermaid
 flowchart LR
-    classDef startStyle fill:#0f172a,stroke:#334155,color:#f8fafc,stroke-width:2px
-    classDef parseStyle fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:1.5px
-    classDef txStyle fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
-    classDef dupStyle fill:#d1fae5,stroke:#059669,color:#065f46,stroke-width:1.5px
-    classDef doneStyle fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px
-    classDef retryStyle fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
-    classDef dltStyle fill:#fee2e2,stroke:#dc2626,color:#7f1d1d,stroke-width:2px
-
-    A["Kafka record arrives<br/>fixed group-id<br/>auto.offset.reset=earliest"]:::startStyle
-    B["Jackson 3 parse<br/>+ event.validate()"]:::parseStyle
-    C["@Transactional dedup<br/>INSERT processed_event<br/>ON CONFLICT DO NOTHING"]:::txStyle
-    D["Duplicate (inserted == 0)<br/>Log, skip, commit offset<br/>Never sent to .DLT"]:::dupStyle
-    E["Apply and commit TX<br/>Upsert DB or send mail<br/>Commit Kafka offset"]:::txStyle
-    F["Done: advance offset<br/>(Restart resumes here)"]:::doneStyle
-    G["Transient failure (DB / SMTP)<br/>TX rolls back -> 3 attempts<br/>Backoff: 2 s (1x), then 10 s (5x)"]:::retryStyle
-    H["topic.DLT (same partition)<br/>Unchanged JSON published + logged<br/>(eventId, topic, partition, offset)"]:::dltStyle
+    A["Kafka record arrives<br/>fixed group-id<br/>auto.offset.reset=earliest"]
+    B["Jackson 3 parse<br/>+ event.validate()"]
+    C["@Transactional dedup<br/>INSERT processed_event<br/>ON CONFLICT DO NOTHING"]
+    D["Duplicate (inserted == 0)<br/>Log, skip, commit offset<br/>Never sent to .DLT"]
+    E["Apply and commit TX<br/>Upsert DB or send mail<br/>Commit Kafka offset"]
+    F["Done: advance offset<br/>(Restart resumes here)"]
+    G["Transient failure (DB / SMTP)<br/>TX rolls back -> 3 attempts<br/>Backoff: 2 s (1x), then 10 s (5x)"]
+    H["topic.DLT (same partition)<br/>Unchanged JSON published + logged<br/>(eventId, topic, partition, offset)"]
 
     A --> B
     B -->|"valid"| C
